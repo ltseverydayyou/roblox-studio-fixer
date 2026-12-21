@@ -4,7 +4,7 @@ A small Windows launcher for Roblox Studio that works around a startup problem w
 
 ## Download
 
-[Download the latest release](https://gitlab.com/ltseverydayyou/roblox-studio-fixer/-/releases/permalink/latest)
+[Download the latest release](https://github.com/ltseverydayyou/roblox-studio-fixer/releases/latest)
 
 1. Download `Roblox-Studio-Fixer.zip` from the release.
 2. Extract the archive. If Windows blocks the scripts, right-click the ZIP, select Properties, choose Unblock if present, then extract again.
