@@ -33,7 +33,9 @@ This does not delete the variable from Windows, modify compatibility registry se
 
 The launcher checks Roblox's official version endpoint at startup, looks for installed Studio versions under LocalAppData and Program Files, and selects the newest correctly signed Roblox executable. If a newer release is available, it attempts to run the official signed installer. If the version check fails, the newest valid installed version is used. It avoids starting an update while Studio or its installer is already running.
 
-The fixer uses its own Start menu entry and does not replace your normal Studio shortcuts or protocol handlers. Launching Studio by other methods does not necessarily apply the compatibility workaround. The fixer updates Roblox Studio, not its own scripts.
+The fixer uses its own Start menu entry and does not replace ordinary Studio shortcuts or protocol handlers. Starting with v1.0.1, the installer also detects and migrates older fixer shortcuts that still point into %LOCALAPPDATA%\Roblox\StudioLaunchRepair (or its later standalone equivalent). The repaired launcher lives in %LOCALAPPDATA%\RobloxStudioFixer, so clearing the Roblox folder does not delete it. The original shortcut is backed up; if the shared Start Menu shortcut is not writable, use the separate fixer shortcut instead.
+
+If an interrupted Studio installation leaves a stale IN_PROGRESS installer marker, the fixer archives that marker only when no Studio or installer process is running. It will install the official signed version using the normal Windows user account; open the fixer normally rather than as administrator. Other Roblox files, account data, and system-wide compatibility settings are not cleared.
 
 ## Troubleshooting
 
@@ -50,10 +52,10 @@ If Studio still crashes, inspect its own logs under `%LOCALAPPDATA%\Roblox\logs`
 
 ## Uninstall
 
-Run `Uninstall.cmd` from the extracted archive. This removes the fixer's Start menu shortcut and files from its own installation directory. Roblox Studio and Windows compatibility settings are not removed.
+Run `Uninstall.cmd` from the extracted archive. This removes the fixer's Start menu shortcut and files from its own installation directory. Original migrated shortcuts are restored if they still point to the fixer. Roblox Studio and Windows compatibility settings are not removed. Archived installer status logs are retained for troubleshooting.
 
 ## Verification
 
-The original workaround and latest-version selection were tested on Windows with Roblox Studio 0.751.0.7511587. Online/offline selection and launching the signed Studio executable were verified. A future Studio update through the installer has not yet been verified end-to-end.
+The original workaround and latest-version selection were tested on Windows. The v1.0.1 repair addresses a deleted LocalAppData Roblox folder, a stale installer status, and a startup crash reporting missing mimalloc integration. On Windows 11 the official signed Studio 0.751.0.7511608 installation and a normal-user launcher with its inherited compatibility variable removed reached a responsive Studio window. The release includes the same repair practices.
 
 Unofficial community utility; not affiliated with Roblox Corporation.

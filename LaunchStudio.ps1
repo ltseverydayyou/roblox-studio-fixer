@@ -1,8 +1,11 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSCommandPath
 $log = Join-Path $root 'LaunchStudio.log'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Roblox Studio Fixer.lnk'
 $roots = @("$env:LOCALAPPDATA\Roblox\Versions", "$env:ProgramFiles\Roblox\Versions")
+$x86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+if ($x86) { $roots += (Join-Path $x86 "Roblox\Versions") }
+$roots = @($roots | Select-Object -Unique)
 $check = $args.Count -eq 1 -and $args[0] -eq '--launcher-check'
 $offline = $args.Count -eq 1 -and $args[0] -eq '--launcher-check-offline'
 
@@ -66,17 +69,68 @@ function New-StartInfo([string]$exe, [string[]]$launchArgs) {
     return $si
 }
 
-function Restore-Shortcut($bytes) {
-    if (!$bytes) { return }
-    try {
-        $current = if (Test-Path -LiteralPath $shortcut) { [IO.File]::ReadAllBytes($shortcut) }
-        if (!$current -or [Convert]::ToBase64String([byte[]]$bytes) -ne [Convert]::ToBase64String([byte[]]$current)) {
-            [IO.File]::WriteAllBytes($shortcut, [byte[]]$bytes)
-            Write-Log 'Restored custom Start Menu shortcut after installation.'
-        }
-    } catch {
-        Write-Log "Could not restore custom shortcut: $($_.Exception.Message)"
+function Save-OwnedShortcuts {
+    $paths = @($shortcut)
+    foreach ($base in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))) {
+        if ($base) { $paths += (Join-Path $base 'Roblox\Roblox Studio.lnk') }
     }
+    $saved = @{}
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($path in ($paths | Select-Object -Unique)) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $link = $shell.CreateShortcut($path)
+        if ($link.Arguments -match ('(?i)-File\s+"' + [regex]::Escape($PSCommandPath) + '"(?:\s|$)')) {
+            $saved[$path] = [IO.File]::ReadAllBytes($path)
+        }
+    }
+    return $saved
+}
+
+function Restore-Shortcuts($saved) {
+    if (!$saved) { return }
+    foreach ($path in $saved.Keys) {
+        try {
+            $current = if (Test-Path -LiteralPath $path) { [IO.File]::ReadAllBytes($path) }
+            $bytes = [byte[]]$saved[$path]
+            if (!$current -or [Convert]::ToBase64String($bytes) -ne [Convert]::ToBase64String([byte[]]$current)) {
+                [IO.File]::WriteAllBytes($path, $bytes)
+                Write-Log "Restored fixer shortcut after installation: $path"
+            }
+        } catch { Write-Log "Could not restore shortcut: $($_.Exception.Message)" }
+    }
+}
+
+function Repair-StaleInstallerStatus {
+    if (Get-Process -Name RobloxStudioBeta,RobloxStudioInstaller -ErrorAction SilentlyContinue) { return }
+    $status = Join-Path $env:LOCALAPPDATA 'Roblox\RobloxStudioInstaller\InstallerInfo.log'
+    if (!(Test-Path -LiteralPath $status -PathType Leaf)) { return }
+    $last = Get-Content -LiteralPath $status -Tail 1 -ErrorAction Stop
+    if ($last -notmatch '^\d+\s+IN_PROGRESS\s+(\d+)\b') { return }
+    $previous = Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
+    if ($previous -and $previous.ProcessName -match '^RobloxStudio') { return }
+    $backup = Join-Path $root ("InstallerInfo.stale-{0}.log" -f [guid]::NewGuid().ToString('N'))
+    Move-Item -LiteralPath $status -Destination $backup
+    Write-Log "Archived stale Studio installer status: $backup"
+}
+
+function Test-Elevated {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Wait-InstallerStudio {
+    $deadline = (Get-Date).AddSeconds(20)
+    do {
+        $processes = @(Get-Process -Name RobloxStudioBeta -ErrorAction SilentlyContinue)
+        if (!$processes.Count) { return $false }
+        foreach ($process in $processes) {
+            $process.Refresh()
+            if ($process.MainWindowHandle -ne 0 -and $process.Responding) { return $true }
+        }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $deadline)
+    return [bool](Get-Process -Name RobloxStudioBeta -ErrorAction SilentlyContinue)
 }
 
 $latest = $null
@@ -113,15 +167,20 @@ if ($needsUpdate -and !(Get-Process -Name RobloxStudioBeta,RobloxStudioInstaller
     $mutex = New-Object Threading.Mutex($false, 'Local\RobloxStudioLaunchRepairUpdate')
     $locked = $false
     $installer = $null
-    $shortcutBytes = $null
+    $savedShortcuts = $null
+    $installerDirectory = $null
     $launchedByInstaller = $false
     try {
         try { $locked = $mutex.WaitOne(120000) } catch [Threading.AbandonedMutexException] { $locked = $true }
         if (!$locked) { throw 'Another Studio update is still running.' }
         $studio = Get-Studio $latest.clientVersionUpload
         if ((!$studio -or ($latest -and $studio.Version -lt [version]$latest.version)) -and !(Get-Process -Name RobloxStudioBeta,RobloxStudioInstaller -ErrorAction SilentlyContinue)) {
-            if (Test-Path -LiteralPath $shortcut) { $shortcutBytes = [IO.File]::ReadAllBytes($shortcut) }
-            $installer = Join-Path $env:TEMP ("RobloxStudioInstaller-{0}.exe" -f [guid]::NewGuid().ToString('N'))
+            if (Test-Elevated) { throw 'Open Roblox Studio Fixer from the Start menu normally, not as administrator, to repair the Studio installation.' }
+            Repair-StaleInstallerStatus
+            $savedShortcuts = Save-OwnedShortcuts
+            $installerDirectory = Join-Path $env:TEMP ("RobloxStudioFixer-{0}" -f [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $installerDirectory -Force | Out-Null
+            $installer = Join-Path $installerDirectory 'RobloxStudioInstaller.exe'
             Write-Log 'Downloading official Studio installer.'
             Invoke-WebRequest -Uri 'https://setup.rbxcdn.com/RobloxStudioInstaller.exe' -OutFile $installer -UseBasicParsing -TimeoutSec 30
             if (!(Test-RobloxSignature $installer)) { throw 'Installer does not have a valid Roblox Corporation signature.' }
@@ -139,14 +198,17 @@ if ($needsUpdate -and !(Get-Process -Name RobloxStudioBeta,RobloxStudioInstaller
                 if ($studio -and (!$latest -or $studio.Version -ge [version]$latest.version)) { break }
                 Start-Sleep -Seconds 2
             } while ((Get-Date) -lt $deadline)
-            $launchedByInstaller = [bool](Get-Process -Name RobloxStudioBeta -ErrorAction SilentlyContinue)
+            $launchedByInstaller = Wait-InstallerStudio
         }
     } catch {
         Write-Log "Update failed: $($_.Exception.Message)"
     } finally {
-        Restore-Shortcut $shortcutBytes
+        Restore-Shortcuts $savedShortcuts
         if ($installer -and (Test-Path -LiteralPath $installer)) {
             Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+        }
+        if ($installerDirectory -and (Test-Path -LiteralPath $installerDirectory) -and !(Get-ChildItem -LiteralPath $installerDirectory -Force)) {
+            Remove-Item -LiteralPath $installerDirectory -Force -ErrorAction SilentlyContinue
         }
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
@@ -160,6 +222,12 @@ if ($needsUpdate -and !(Get-Process -Name RobloxStudioBeta,RobloxStudioInstaller
     Write-Log 'Update deferred because Studio or its installer is already running.'
 }
 
-if (!$studio) { throw 'No signed Roblox Studio installation found.' }
+if (!$studio) {
+    $message = 'No signed Roblox Studio installation found. Open the fixer normally to install Studio, or install Studio from the official Roblox website.'
+    Write-Log $message
+    Add-Type -AssemblyName System.Windows.Forms
+    [void][System.Windows.Forms.MessageBox]::Show($message, 'Roblox Studio Fixer')
+    exit 1
+}
 Write-Log "Launching $($studio.Version): $($studio.Path)"
 [Diagnostics.Process]::Start((New-StartInfo $studio.Path $args)) | Out-Null
